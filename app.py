@@ -21,7 +21,7 @@ uploaded_cols = st.sidebar.file_uploader("3. Model Columns (.joblib / .pkl)", ty
 uploaded_weights = st.sidebar.file_uploader("4. Model Weights (.json)", type=["json"])
 uploaded_csv = st.sidebar.file_uploader("5. Dataset CSV (Optional, .csv)", type=["csv"])
 
-DEFAULT_MODEL = "linear_regression assignment.joblib"
+DEFAULT_MODEL = "linear_regression_model.joblib"
 DEFAULT_SCALER = "scaler.joblib"
 DEFAULT_COLS = "model_columns.joblib"
 DEFAULT_WEIGHTS = "model_weights.json"
