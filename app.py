@@ -35,7 +35,7 @@ st.sidebar.success("Model Loaded ✅")
 # ---------- DASHBOARD PAGE ----------
 if menu == "🏠 Dashboard":
     st.title("📊 Salary Dashboard")
-    st.caption("Experience ke hisaab se Salary ka poora analysis")
+    st.caption("According to experience the salary analysis")
 
     # 4 boxes
     c1,c2,c3,c4 = st.columns(4)
@@ -57,12 +57,12 @@ if menu == "🏠 Dashboard":
         st.subheader("🏆 Top 5 Highest Salary")
         st.dataframe(df.sort_values("Salary", ascending=False).head(5), use_container_width=True, hide_index=True)
         st.subheader("⚡ Quick Insight")
-        st.info(f"Jitna zyada Experience, utni zyada Salary!\n\nSab se zyada salary {df['Salary'].max():,.0f} hai, {df.loc[df['Salary'].idxmax(), 'YearsExperience']} saal ke experience pe.")
+        st.info(f"Salary relies on experince!\n\nhighest salary {df['Salary'].max():,.0f} hai, {df.loc[df['Salary'].idxmax(), 'YearsExperience']} year of experience.")
 
 # ---------- PREDICT PAGE ----------
 elif menu == "🔮 Predict Salary":
     st.title("🔮 Salary Prediction")
-    st.caption("Apni details bharein, model salary batayega")
+    st.caption("Add your details, model will tell the salary")
 
     col1, col2 = st.columns(2)
     with col1:
@@ -85,7 +85,7 @@ elif menu == "🔮 Predict Salary":
 # ---------- DATA PAGE ----------
 else:
     st.title("📋 Full Data")
-    st.caption("Poora dataset neeche hai, search bhi kar sakti ho")
+    st.caption(" dataset under, you can also search")
     search = st.text_input("Search Salary (e.g. 50000)", "")
     if search:
         df_show = df[df["Salary"].astype(str).str.contains(search)]
