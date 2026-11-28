@@ -1,422 +1,255 @@
-"""Interactive employee salary prediction dashboard."""
-
-from __future__ import annotations
-
-import json
-import re
-from pathlib import Path
-from typing import Any
-
-import joblib
-import numpy as np
-import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
-
-
-ROOT = Path(__file__).resolve().parent
-DEFAULT_MODEL_NAMES = ("linear_regression assignment.joblib", "linear_regression_model.joblib")
-DEFAULT_SCALER = "scaler.joblib"
-DEFAULT_COLUMNS = "model_columns.joblib"
-DEFAULT_WEIGHTS = "model_weights.json"
-DEFAULT_DATASET = "Salary_Data.csv"
+import pandas as pd
+import numpy as np
+import joblib
+import json
+import os
+import plotly.express as px
 
 st.set_page_config(page_title="Employee Salary Prediction & ML Insights", layout="wide")
 
+st.title("💼 Employee Salary Prediction & ML Insights Dashboard")
+st.markdown("Predict employee salaries using your trained Linear Regression model or upload any custom model bundle.")
 
-def first_existing(*names: str) -> Path | None:
-    return next((ROOT / name for name in names if (ROOT / name).is_file()), None)
+# --- Sidebar: File Uploader + Default Fallback ---
+st.sidebar.header("📂 Model & Data Files")
+st.sidebar.caption("Leave empty to use default local files, or upload your own model bundle.")
 
+uploaded_model = st.sidebar.file_uploader("1. Trained Model (.joblib / .pkl)", type=["joblib", "pkl"])
+uploaded_scaler = st.sidebar.file_uploader("2. Scaler (Optional, .joblib / .pkl)", type=["joblib", "pkl"])
+uploaded_cols = st.sidebar.file_uploader("3. Model Columns (.joblib / .pkl)", type=["joblib", "pkl"])
+uploaded_weights = st.sidebar.file_uploader("4. Model Weights (.json)", type=["json"])
+uploaded_csv = st.sidebar.file_uploader("5. Dataset CSV (Optional, .csv)", type=["csv"])
 
-def read_joblib(upload: Any | None, path: Path | None) -> Any | None:
-    if upload is not None:
-        upload.seek(0)
-        return joblib.load(upload)
-    if path and path.is_file():
-        return joblib.load(path)
-    return None
+DEFAULT_MODEL = "linear_regression assignment.joblib"
+DEFAULT_SCALER = "scaler.joblib"
+DEFAULT_COLS = "model_columns.joblib"
+DEFAULT_WEIGHTS = "model_weights.json"
+DEFAULT_CSV = "Salary_Data.csv"
 
+def load_bundle():
+    custom_mode = any([uploaded_model, uploaded_scaler, uploaded_cols, uploaded_weights])
 
-def read_json(upload: Any | None, path: Path | None) -> tuple[dict[str, Any] | None, str | None]:
-    try:
-        if upload is not None:
-            return json.loads(upload.getvalue().decode("utf-8-sig")), upload.name
-        if path and path.is_file():
-            return json.loads(path.read_text(encoding="utf-8-sig")), path.name
-    except Exception as exc:
-        st.error(f"Could not read weights JSON: {exc}")
-    return None, None
+    if uploaded_model is not None:
+        model = joblib.load(uploaded_model)
+    elif os.path.exists(DEFAULT_MODEL):
+        model = joblib.load(DEFAULT_MODEL)
+    else:
+        return None, None, None, None, None, custom_mode
 
+    scaler = None
+    if uploaded_scaler is not None:
+        scaler = joblib.load(uploaded_scaler)
+    elif not uploaded_model and os.path.exists(DEFAULT_SCALER):
+        scaler = joblib.load(DEFAULT_SCALER)
 
-def get_features(columns_obj: Any, weights: dict[str, Any] | None, model: Any) -> list[str]:
-    if columns_obj is not None:
-        if isinstance(columns_obj, pd.DataFrame):
-            columns_obj = list(columns_obj.columns)
-        elif isinstance(columns_obj, dict):
-            columns_obj = columns_obj.get("features", columns_obj.get("columns", list(columns_obj)))
-        if isinstance(columns_obj, (list, tuple, np.ndarray, pd.Index)):
-            return [str(x) for x in columns_obj]
-    if weights and isinstance(weights.get("features"), list):
-        return [str(x) for x in weights["features"]]
-    names = getattr(model, "feature_names_in_", None)
-    if names is not None:
-        return [str(x) for x in names]
-    # Keep the form dimension-compatible for older bundles that omit column names.
-    model_size = getattr(model, "n_features_in_", None)
-    if model_size is None and weights and weights.get("coefficients") is not None:
-        model_size = len(np.asarray(weights["coefficients"]).reshape(-1))
-    if model_size is not None:
-        count = int(model_size)
-        if count == 2:
-            return ["Age", "Years of Experience"]
-        return [f"Feature {i + 1}" for i in range(count)]
-    # A readable fallback for legacy two-input salary models.
-    return ["Age", "Years of Experience"]
+    weights = None
+    if uploaded_weights is not None:
+        weights = json.load(uploaded_weights)
+    elif not uploaded_model and os.path.exists(DEFAULT_WEIGHTS):
+        with open(DEFAULT_WEIGHTS, "r") as f:
+            weights = json.load(f)
 
+    # Prioritize exact fitted feature names from scaler or model first
+    model_cols = None
+    if scaler is not None and hasattr(scaler, "feature_names_in_"):
+        model_cols = list(scaler.feature_names_in_)
+    elif hasattr(model, "feature_names_in_"):
+        model_cols = list(model.feature_names_in_)
+    elif uploaded_cols is not None:
+        model_cols = list(joblib.load(uploaded_cols))
+    elif not uploaded_model and os.path.exists(DEFAULT_COLS):
+        model_cols = list(joblib.load(DEFAULT_COLS))
+    elif weights and "features" in weights:
+        model_cols = list(weights["features"])
 
-def categorical_groups(features: list[str]) -> dict[str, list[str]]:
-    groups: dict[str, list[str]] = {}
-    known = ("Education Level", "Gender")
-    numeric_names = {"age", "years_of_experience", "years of experience", "experience", "annual_salary", "salary"}
-    for feature in features:
-        for prefix in known:
-            if feature.startswith(prefix + "_"):
-                groups.setdefault(prefix, []).append(feature[len(prefix) + 1 :])
-                break
-        else:
-            # Infer other one-hot groups while avoiding common multiword numeric fields.
-            if "_" in feature and not re.search(r"\d", feature) and feature.lower() not in numeric_names:
-                prefix, suffix = feature.split("_", 1)
-                if prefix.lower() not in {"years", "annual", "base"} and suffix:
-                    groups.setdefault(prefix, []).append(suffix)
-    return groups
+    df = None
+    if uploaded_csv is not None:
+        df = pd.read_csv(uploaded_csv)
+    elif os.path.exists(DEFAULT_CSV):
+        df = pd.read_csv(DEFAULT_CSV)
 
+    return model, scaler, model_cols, weights, df, custom_mode
 
-def nice_group(group: str) -> str:
-    return group.replace("_", " ")
+try:
+    model, scaler, model_cols, weights, df, custom_mode = load_bundle()
+except Exception as e:
+    st.error(f"Error loading files: {e}")
+    st.stop()
 
+if model is None or model_cols is None:
+    st.warning("⚠️ Model ya feature columns file nahi mili. Default files folder mein rakhein ya sidebar se upload karein.")
+    st.stop()
 
-def base_category(group: str) -> str:
-    normalized = group.lower()
-    if normalized == "gender":
-        return "Female"
-    if normalized == "education level":
-        return "Bachelor's"
-    return "Other / baseline"
+if custom_mode:
+    st.sidebar.success("✅ Active: Custom Uploaded Model")
+else:
+    st.sidebar.info("ℹ️ Active: Default Local Model")
 
+# --- Main Tabs ---
+tab1, tab2, tab3 = st.tabs([
+    "🎯 Salary Predictor & Feature Impact",
+    "📊 Model Weights & Insights",
+    "🗂️ Dataset Explorer"
+])
 
-def numeric_default(feature: str) -> tuple[float, float, float, float]:
-    low = feature.lower()
-    if "age" in low:
-        return 18, 80, 30, 1
-    if "experience" in low or "tenure" in low:
-        return 0, 60, 5, 0.5
-    if "year" in low:
-        return 0, 60, 5, 0.5
-    return 0, 1_000_000, 0, 1
+# ==================== TAB 1: PREDICTOR ====================
+with tab1:
+    col_left, col_right = st.columns([1, 1.3], gap="large")
 
+    with col_left:
+        st.subheader("Employee Details")
 
-def make_form(features: list[str]) -> tuple[dict[str, float], dict[str, str]]:
-    numeric: dict[str, float] = {}
-    categorical: dict[str, str] = {}
-    groups = categorical_groups(features)
-    excluded = {f"{group}_{cat}" for group, cats in groups.items() for cat in cats}
-    left, right = st.columns(2)
-    for index, feature in enumerate(features):
-        if feature in excluded:
-            continue
-        with (left if index % 2 == 0 else right):
-            if feature in groups:
-                continue
-            lo, hi, default, step = numeric_default(feature)
-            value = st.number_input(feature.replace("_", " "), min_value=float(lo), max_value=float(hi), value=float(default), step=float(step), key=f"input_{feature}")
-            numeric[feature] = float(value)
-    for index, (group, categories) in enumerate(groups.items()):
-        options = list(dict.fromkeys([base_category(group), *categories]))
-        with (left if index % 2 == 0 else right):
-            categorical[group] = st.selectbox(nice_group(group), options, key=f"select_{group}")
-    return numeric, categorical
+        cat_groups = {}
+        numeric_cols = []
+        for col in model_cols:
+            if "_" in col:
+                prefix, category = col.split("_", 1)
+                cat_groups.setdefault(prefix, []).append(category)
+            else:
+                numeric_cols.append(col)
 
+        raw_inputs = {}
+        for col in numeric_cols:
+            col_lower = col.lower()
+            if col_lower == "age":
+                raw_inputs[col] = st.slider("Age", min_value=18, max_value=70, value=30)
+            elif "experience" in col_lower:
+                raw_inputs[col] = st.number_input("Years of Experience", min_value=0.0, max_value=50.0, value=5.0, step=0.5)
+            else:
+                raw_inputs[col] = st.number_input(col, value=0.0)
 
-def input_frame(numeric: dict[str, float], categorical: dict[str, str], features: list[str]) -> pd.DataFrame:
-    raw: dict[str, Any] = dict(numeric)
-    raw.update(categorical)
-    return pd.DataFrame([raw])
+        cat_inputs = {}
+        for prefix, cats in cat_groups.items():
+            options = list(cats)
+            if prefix.lower() == "gender" and "Female" not in options:
+                options = ["Female"] + options
+            elif "education" in prefix.lower() and "Bachelor's" not in options:
+                options = ["Bachelor's"] + options
+            else:
+                options = ["Baseline / Other"] + options
+            cat_inputs[prefix] = st.selectbox(prefix, options)
 
+        predict_clicked = st.button("🚀 Predict Salary", type="primary", use_container_width=True)
 
-def align_frame(raw: pd.DataFrame, features: list[str]) -> pd.DataFrame:
-    encoded = pd.get_dummies(raw)
-    return encoded.reindex(columns=features, fill_value=0)
-
-
-def coefs_intercept(model: Any) -> tuple[np.ndarray | None, np.ndarray | None]:
-    coef = getattr(model, "coef_", None)
-    intercept = getattr(model, "intercept_", None)
-    if coef is None:
-        return None, None
-    coef_arr = np.asarray(coef, dtype=float)
-    if coef_arr.ndim > 1:
-        coef_arr = coef_arr[0]
-    intercept_arr = np.asarray(0.0 if intercept is None else intercept, dtype=float).reshape(-1)
-    return coef_arr.reshape(-1), np.array([intercept_arr[0] if len(intercept_arr) else 0.0])
-
-
-def weights_arrays(weights: dict[str, Any] | None, model: Any, features: list[str]) -> tuple[list[str], np.ndarray | None, float | None]:
-    if weights:
-        try:
-            names = weights.get("features")
-            coefficients = weights.get("coefficients")
-            intercept = weights.get("intercept")
-            if coefficients is not None:
-                arr = np.asarray(coefficients, dtype=float).reshape(-1)
-                if names is None:
-                    names = features if len(features) == len(arr) else [f"Feature {i + 1}" for i in range(len(arr))]
-                if len(names) == len(arr):
-                    return [str(x) for x in names], arr, float(np.asarray(intercept if intercept is not None else 0, dtype=float).reshape(-1)[0])
-        except (TypeError, ValueError, IndexError):
-            pass
-    coef, intercept_arr = coefs_intercept(model)
-    if coef is not None and len(coef) == len(features):
-        return features, coef, float(intercept_arr[0])
-    return features, None, None
-
-
-def currency(value: float) -> str:
-    return f"${value:,.2f}"
-
-
-def plot_contributions(names: list[str], values: np.ndarray) -> go.Figure:
-    order = np.argsort(values)
-    colors = ["#e57373" if values[i] < 0 else "#31b59a" for i in order]
-    fig = go.Figure(go.Bar(x=values[order], y=np.asarray(names)[order], orientation="h", marker_color=colors, hovertemplate="%{y}<br>Contribution: $%{x:,.2f}<extra></extra>"))
-    fig.update_layout(height=max(360, min(700, len(names) * 26)), margin=dict(l=10, r=10, t=15, b=10), xaxis_title="Contribution to predicted salary ($)", yaxis_title=None, template="plotly_white")
-    fig.add_vline(x=0, line_color="#667085", line_width=1)
-    return fig
-
-
-def load_dataset(upload: Any | None, path: Path | None) -> tuple[pd.DataFrame | None, str | None, str | None]:
-    try:
-        if upload is not None:
-            upload.seek(0)
-            return pd.read_csv(upload), upload.name, None
-        if path and path.is_file():
-            return pd.read_csv(path), path.name, None
-    except Exception as exc:
-        return None, None, str(exc)
-    return None, None, None
-
-
-def find_col(columns: list[str], candidates: tuple[str, ...]) -> str | None:
-    by_lower = {c.lower().strip().replace("_", " "): c for c in columns}
-    for candidate in candidates:
-        if candidate in by_lower:
-            return by_lower[candidate]
-    return None
-
-
-def main() -> None:
-    st.title("Employee Salary Prediction & ML Insights")
-    st.caption("Explore salary patterns and estimate compensation with a Linear Regression model.")
-
-    with st.sidebar:
-        st.header("Model bundle")
-        st.write("Upload files to override the default local bundle.")
-        up_model = st.file_uploader("Model (.joblib / .pkl)", type=["joblib", "pkl"], key="up_model")
-        up_scaler = st.file_uploader("Scaler (optional)", type=["joblib", "pkl"], key="up_scaler")
-        up_columns = st.file_uploader("Feature columns (optional)", type=["joblib", "pkl"], key="up_columns")
-        up_weights = st.file_uploader("Model weights JSON (optional)", type=["json"], key="up_weights")
-        up_csv = st.file_uploader("Dataset CSV (optional)", type=["csv"], key="up_csv")
-
-    # A dataset upload alone changes the explorer data, not the active model.
-    custom_active = any(upload is not None for upload in (up_model, up_scaler, up_columns, up_weights))
-    model_path = first_existing(*DEFAULT_MODEL_NAMES)
-    scaler_path = first_existing(DEFAULT_SCALER)
-    columns_path = first_existing(DEFAULT_COLUMNS)
-    weights_path = first_existing(DEFAULT_WEIGHTS)
-    dataset_path = first_existing(DEFAULT_DATASET)
-
-    st.sidebar.divider()
-    st.sidebar.markdown("**Active source**")
-    st.sidebar.success("Custom Uploaded Model" if custom_active else "Default Local Model")
-    active_files: list[str] = []
-    active_sources = (
-        ("Model", up_model, model_path if not custom_active or up_model is None else None),
-        ("Scaler", up_scaler, scaler_path if not custom_active else None),
-        ("Feature columns", up_columns, columns_path if not custom_active else None),
-        ("Weights", up_weights, weights_path if not custom_active else None),
-        ("Dataset", up_csv, dataset_path if not custom_active else None),
-    )
-    for label, upload, path in active_sources:
-        if upload is not None:
-            active_files.append(f"{label}: {upload.name}")
-        elif path and path.is_file():
-            active_files.append(f"{label}: {path.name} (local)")
-        elif label in ("Scaler", "Dataset"):
-            active_files.append(f"{label}: omitted (optional)")
-        else:
-            active_files.append(f"{label}: not provided")
-    st.sidebar.caption("Loaded files")
-    for item in active_files:
-        st.sidebar.write(f"• {item}")
-
-    try:
-        # The default model can remain the estimator when a user uploads only
-        # auxiliary files. For a custom estimator, avoid mixing in unrelated
-        # local columns, weights, or scaler files.
-        model = read_joblib(up_model, model_path)
-        if model is None:
-            st.error("No model was found. Upload a model or add the default model file to the project root.")
-            st.stop()
-        scaler = read_joblib(up_scaler, scaler_path if not custom_active else None)
-        columns_obj = read_joblib(up_columns, columns_path if not custom_active else None)
-        weights, weights_source = read_json(up_weights, weights_path if not custom_active else None)
-        features = get_features(columns_obj, weights, model)
-    except Exception as exc:
-        st.error(f"Unable to load the model bundle: {exc}")
-        st.stop()
-
-    dataset, dataset_source, dataset_error = load_dataset(up_csv, dataset_path if not custom_active else None)
-    if dataset_error:
-        st.sidebar.error(f"Could not load dataset: {dataset_error}")
-
-    tab_predict, tab_weights, tab_data = st.tabs(["Salary Predictor & Contribution Breakdown", "Model Weights & Feature Insights", "Dataset Explorer"])
-
-    with tab_predict:
-        st.subheader("Estimate an employee's salary")
-        form_col, result_col = st.columns([0.95, 1.35], gap="large")
-        with form_col:
-            st.markdown("#### Employee details")
-            with st.form("prediction_form"):
-                numeric_inputs, categorical_inputs = make_form(features)
-                submitted = st.form_submit_button("Predict salary", type="primary", use_container_width=True)
-        bundle_signature = tuple(active_files)
-        if st.session_state.get("bundle_signature") != bundle_signature:
-            st.session_state.prediction = None
-            st.session_state.bundle_signature = bundle_signature
-        if "prediction" not in st.session_state:
-            st.session_state.prediction = None
-        if submitted or st.session_state.prediction is None:
+    with col_right:
+        st.subheader("Prediction & Feature Impact")
+        if predict_clicked:
             try:
-                raw = input_frame(numeric_inputs, categorical_inputs, features)
-                aligned = align_frame(raw, features)
-                model_input: Any = scaler.transform(aligned) if scaler is not None else aligned
-                prediction = float(np.asarray(model.predict(model_input)).reshape(-1)[0])
-                coef, intercept_arr = coefs_intercept(model)
-                if coef is None or len(coef) != len(features):
-                    _, json_coefs, json_intercept = weights_arrays(weights, model, features)
-                    if json_coefs is not None and len(json_coefs) == len(features) and scaler is None:
-                        coef, intercept_arr = json_coefs, np.array([json_intercept])
-                contribution_names = features
-                contributions = None
-                intercept_value = None
-                contribution_input = None
-                if coef is not None and len(coef) == len(features):
-                    transformed = np.asarray(model_input, dtype=float).reshape(-1)
-                    contributions = transformed * coef
-                    intercept_value = float(intercept_arr[0])
-                    contribution_input = transformed
-                st.session_state.prediction = (prediction, contribution_names, contributions, intercept_value, contribution_input)
-                st.session_state.prediction_error = None
-            except Exception as exc:
-                st.session_state.prediction = None
-                st.session_state.prediction_error = str(exc)
-        with result_col:
-            result = st.session_state.get("prediction")
-            if st.session_state.get("prediction_error"):
-                st.error(f"Prediction could not be calculated. Check that model, columns, and scaler dimensions are compatible. Details: {st.session_state.prediction_error}")
-            elif result:
-                prediction, contribution_names, contributions, intercept_value, contribution_input = result
-                st.markdown("#### Predicted annual salary")
-                st.metric("Estimated salary", currency(prediction))
-                st.caption(f"Active model: {'custom upload' if custom_active else 'local project files'}")
-                if contributions is not None:
-                    st.markdown("#### Feature contribution breakdown")
-                    st.caption("Each contribution is the model input value (scaled when a scaler is active) multiplied by its coefficient.")
-                    st.plotly_chart(plot_contributions(contribution_names, contributions), use_container_width=True)
-                    details = pd.DataFrame({"Feature": contribution_names, "Scaled feature value" if scaler is not None else "Feature value": contribution_input, "Coefficient": coef, "Contribution": contributions})
-                    details = details.sort_values("Contribution", key=lambda s: s.abs(), ascending=False)
-                    st.dataframe(details.style.format({details.columns[1]: "{:.4f}", "Coefficient": "{:.4f}", "Contribution": "${:,.2f}"}), hide_index=True, use_container_width=True)
-                    st.caption(f"Prediction = intercept {currency(intercept_value)} + sum of feature contributions")
-                else:
-                    st.info("This estimator does not expose a coefficient vector aligned with the selected features, so an exact linear contribution breakdown is unavailable.")
+                row_data = dict(raw_inputs)
+                for prefix, selected_val in cat_inputs.items():
+                    encoded_col = f"{prefix}_{selected_val}"
+                    if encoded_col in model_cols:
+                        row_data[encoded_col] = 1
 
-    with tab_weights:
-        st.subheader("Model weights & feature insights")
-        names, coefficients, intercept = weights_arrays(weights, model, features)
-        if coefficients is None or intercept is None:
-            st.info("Weights are unavailable or do not match the active model's feature count. Upload a compatible weights JSON or use a model exposing coef_ and intercept_.")
+                input_df = pd.DataFrame([row_data]).reindex(columns=model_cols, fill_value=0)
+
+                if scaler is not None:
+                    X_input = scaler.transform(input_df)
+                else:
+                    X_input = input_df.values
+
+                pred_salary = float(np.array(model.predict(X_input)).flatten()[0])
+                st.metric(label="Estimated Annual Salary", value=f"${pred_salary:,.2f}")
+
+                if hasattr(model, "coef_"):
+                    coefs = np.array(model.coef_).flatten()
+                    n = min(len(model_cols), len(coefs))
+                    impacts = X_input.flatten()[:n] * coefs[:n]
+                    impact_df = pd.DataFrame({
+                        "Feature": model_cols[:n],
+                        "Impact ($)": impacts
+                    }).sort_values(by="Impact ($)", ascending=True)
+
+                    fig = px.bar(
+                        impact_df,
+                        x="Impact ($)",
+                        y="Feature",
+                        orientation="h",
+                        color="Impact ($)",
+                        color_continuous_scale=["#ef4444", "#94a3b8", "#10b981"],
+                        title="Feature Contribution to Predicted Salary (vs. Base Intercept)"
+                    )
+                    fig.update_layout(height=360, margin=dict(l=10, r=10, t=40, b=10))
+                    st.plotly_chart(fig, use_container_width=True)
+            except Exception as e:
+                st.error(f"Prediction error: {e}")
         else:
-            weights_df = pd.DataFrame({"Feature": names, "Coefficient": coefficients})
-            pos = weights_df[weights_df.Coefficient > 0].sort_values("Coefficient", ascending=False)
-            neg = weights_df[weights_df.Coefficient < 0].sort_values("Coefficient")
-            strongest_positive = f"{pos.iloc[0]['Feature']} ({pos.iloc[0]['Coefficient']:,.2f})" if not pos.empty else "None"
-            strongest_negative = f"{neg.iloc[0]['Feature']} ({neg.iloc[0]['Coefficient']:,.2f})" if not neg.empty else "None"
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Base intercept", currency(intercept))
-            k2.metric("Number of features", f"{len(names):,}")
-            k3.metric("Strongest positive driver", strongest_positive)
-            k4.metric("Strongest negative driver", strongest_negative)
-            st.plotly_chart(plot_contributions(names, coefficients), use_container_width=True)
-            st.markdown("#### Coefficient table")
-            st.dataframe(weights_df.sort_values("Coefficient", ascending=False).style.format({"Coefficient": "{:,.4f}"}), hide_index=True, use_container_width=True)
-        with st.expander("Raw model weights JSON"):
-            if weights is None:
-                st.info("No weights JSON is available. The dashboard can still use coef_ and intercept_ from the model when provided.")
-            else:
+            st.info("Left side par employee details select karke **Predict Salary** par click karein.")
+
+# ==================== TAB 2: MODEL WEIGHTS ====================
+with tab2:
+    st.subheader("Trained Model Weights & Feature Importance")
+
+    model_coefs = np.array(model.coef_).flatten().tolist() if hasattr(model, "coef_") else []
+    model_intercept = float(np.array(model.intercept_).flatten()[0]) if hasattr(model, "intercept_") else 0.0
+
+    feats = list(model_cols)
+    coefs = model_coefs if len(model_coefs) == len(feats) else (
+        np.array(weights.get("coefficients", [])).flatten().tolist() if weights else model_coefs
+    )
+    intercept = float(np.array(weights.get("intercept", model_intercept)).flatten()[0]) if weights else model_intercept
+
+    min_len = min(len(feats), len(coefs))
+    if min_len > 0:
+        w_df = pd.DataFrame({
+            "Feature": feats[:min_len],
+            "Coefficient": coefs[:min_len]
+        }).sort_values(by="Coefficient", ascending=True)
+
+        top_pos = w_df.iloc[-1]
+        top_neg = w_df.iloc[0]
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Base Intercept", f"${intercept:,.2f}")
+        k2.metric("Total Features", min_len)
+        k3.metric("Strongest Positive Driver", str(top_pos["Feature"]), f"+{top_pos['Coefficient']:,.2f}")
+        k4.metric("Lowest / Negative Driver", str(top_neg["Feature"]), f"{top_neg['Coefficient']:,.2f}")
+
+        fig_w = px.bar(
+            w_df,
+            x="Coefficient",
+            y="Feature",
+            orientation="h",
+            color="Coefficient",
+            color_continuous_scale="Viridis",
+            title="Model Coefficients (Feature Weights)"
+        )
+        st.plotly_chart(fig_w, use_container_width=True)
+
+        if weights:
+            with st.expander("View Raw `model_weights.json`"):
                 st.json(weights)
-                st.download_button("Download weights JSON", data=json.dumps(weights, indent=2), file_name=weights_source or "model_weights.json", mime="application/json")
+    else:
+        st.warning("Model weights available nahi hain.")
 
-    with tab_data:
-        st.subheader("Dataset explorer")
-        if dataset is None:
-            st.info("No CSV dataset is active. Upload a CSV in the sidebar or add Salary_Data.csv to the project root to enable these charts.")
-        else:
-            dataset = dataset.copy()
-            st.caption(f"Dataset: {dataset_source}")
-            rows, cols, missing = st.columns(3)
-            rows.metric("Total rows", f"{len(dataset):,}")
-            cols.metric("Columns", f"{len(dataset.columns):,}")
-            missing.metric("Missing values", f"{int(dataset.isna().sum().sum()):,}")
-            salary_col = find_col(list(dataset.columns), ("salary", "annual salary", "salary usd", "income"))
-            experience_col = find_col(list(dataset.columns), ("years of experience", "experience", "work experience"))
-            education_col = find_col(list(dataset.columns), ("education level", "education"))
-            gender_col = find_col(list(dataset.columns), ("gender", "sex"))
-            if salary_col:
-                dataset[salary_col] = pd.to_numeric(dataset[salary_col], errors="coerce")
-                salary_data = dataset.dropna(subset=[salary_col]).copy()
-                salary_data = salary_data.dropna(subset=[salary_col])
-                st.markdown("#### Salary distribution")
-                st.plotly_chart(px.histogram(salary_data, x=salary_col, nbins=35, title="Salary distribution", color_discrete_sequence=["#5875e8"]), use_container_width=True)
-                if experience_col:
-                    scatter_data = dataset[[experience_col, salary_col]].copy()
-                    scatter_data[experience_col] = pd.to_numeric(scatter_data[experience_col], errors="coerce")
-                    scatter_data[salary_col] = pd.to_numeric(scatter_data[salary_col], errors="coerce")
-                    scatter_data = scatter_data.dropna()
-                    st.markdown("#### Experience vs. salary")
-                    try:
-                        fig = px.scatter(scatter_data, x=experience_col, y=salary_col, trendline="ols", title="Years of experience vs. salary", opacity=0.7, color_discrete_sequence=["#31a88b"])
-                    except Exception:
-                        fig = px.scatter(scatter_data, x=experience_col, y=salary_col, title="Years of experience vs. salary", opacity=0.7)
-                    st.plotly_chart(fig, use_container_width=True)
-                else:
-                    st.info("Experience vs. salary chart needs a recognizable experience column.")
-                if education_col or gender_col:
-                    dims = [c for c in (education_col, gender_col) if c]
-                    mean_salary = dataset.groupby(dims, dropna=False)[salary_col].mean().reset_index()
-                    st.markdown("#### Average salary by education and gender")
-                    if len(dims) == 2:
-                        fig = px.bar(mean_salary, x=dims[0], y=salary_col, color=dims[1], barmode="group", title="Average salary by education level and gender", color_discrete_sequence=px.colors.qualitative.Safe)
-                    else:
-                        fig = px.bar(mean_salary, x=dims[0], y=salary_col, title=f"Average salary by {dims[0]}")
-                    st.plotly_chart(fig, use_container_width=True)
-                else:
-                    st.info("Average salary grouping needs an education or gender column.")
-            else:
-                st.info("Salary charts need a column named Salary, Annual Salary, Salary USD, or Income.")
-            with st.expander("Preview dataset"):
-                st.dataframe(dataset.head(500), use_container_width=True)
+# ==================== TAB 3: DATASET EXPLORER ====================
+with tab3:
+    st.subheader("Dataset Explorer")
+    if df is not None:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Total Rows", f"{df.shape[0]:,}")
+        c2.metric("Total Columns", df.shape[1])
+        c3.metric("Missing Values", int(df.isnull().sum().sum()))
 
+        st.dataframe(df.head(20), use_container_width=True)
 
-if __name__ == "__main__":
-    main()
+        col_a, col_b = st.columns(2)
+        if "Salary" in df.columns:
+            with col_a:
+                st.plotly_chart(px.histogram(df, x="Salary", nbins=30, title="Salary Distribution"), use_container_width=True)
+
+        if "Years of Experience" in df.columns and "Salary" in df.columns:
+            with col_b:
+                st.plotly_chart(
+                    px.scatter(
+                        df.dropna(subset=["Years of Experience", "Salary"]),
+                        x="Years of Experience",
+                        y="Salary",
+                        color="Education Level" if "Education Level" in df.columns else None,
+                        title="Experience vs. Salary"
+                    ),
+                    use_container_width=True
+                )
+    else:
+        st.info("Dataset charts dekhne ke liye sidebar se `Salary_Data.csv` upload karein ya project folder mein rakhein.")
