@@ -1,6 +1,7 @@
 import streamlit as st
 import joblib
 import pandas as pd
+import numpy as np
 
 st.set_page_config(page_title="ML Salary Dashboard", layout="wide")
 
@@ -62,26 +63,59 @@ if menu == "🏠 Dashboard":
 # ---------- PREDICT PAGE ----------
 elif menu == "🔮 Predict Salary":
     st.title("🔮 Salary Prediction")
-    st.caption("Add your details, model will tell the salary")
+    st.caption("Enter details matching your dataset to predict Base Salary")
+
+    model = joblib.load("linear_regression_model.joblib")
+    encoder = joblib.load("encoder.joblib")
+    scaler = joblib.load("scaler.joblib")
+    numeric_col = joblib.load("numeric_col.joblib")
+    categorical_col = joblib.load("categorical_col.joblib")
+
+    cat_options = {}
+    for idx, col in enumerate(categorical_col):
+        opts = list(encoder.categories_[idx])
+        cat_options[col] = opts if len(opts) > 0 else ["Other"]
 
     col1, col2 = st.columns(2)
     with col1:
-        name = st.text_input("Full Name", "Arshia")
-        age = st.number_input("Age", 18, 65, 25)
-        edu = st.selectbox("Education", ["Bachelor", "Master", "PhD", "Diploma"])
+        name = st.text_input("Employee Name (Optional)", "Arshia")
+        overtime_pay = st.number_input("Overtime_Pay", min_value=0.0, value=0.0, step=100.0)
+        longevity_pay = st.number_input("Longevity_Pay", min_value=0.0, value=0.0, step=100.0)
+        gender = st.selectbox("Gender", cat_options.get("Gender", ["F", "M"]))
+
     with col2:
-        job = st.selectbox("Job Title", ["Data Scientist", "Software Engineer", "Manager", "Analyst", "Designer", "HR"])
-        dept = st.selectbox("Department", ["IT", "Finance", "HR", "Marketing"])
-        exp = st.slider("Years of Experience", 0.0, 40.0, 2.0, 0.5)
+        dept = st.selectbox("Department", cat_options.get("Department", ["IT"]))
+        dept_name = st.selectbox("Department_Name", cat_options.get("Department_Name", ["Information Technology"]))
+        division = st.selectbox("Division", cat_options.get("Division", ["General"]))
+        grade = st.selectbox("Grade", cat_options.get("Grade", ["G1"]))
 
     if st.button("Predict Salary ✨"):
-        pred = model.predict([[exp]])[0]
+        values_map = {
+            "Overtime_Pay": overtime_pay,
+            "Longevity_Pay": longevity_pay,
+            "Department": dept,
+            "Department_Name": dept_name,
+            "Division": division,
+            "Gender": gender,
+            "Grade": grade,
+        }
+
+        row_dict = {
+            col: values_map.get(col, 0.0 if col in numeric_col else "")
+            for col in list(numeric_col) + list(categorical_col)
+        }
+        input_df = pd.DataFrame([row_dict])
+
+        num_part = input_df[numeric_col].values
+        cat_part = encoder.transform(input_df[categorical_col])
+
+        X_input = np.concatenate([num_part, cat_part], axis=1)
+        X_input_scaled = scaler.transform(X_input)
+        pred = model.predict(X_input_scaled)[0]
+
         st.divider()
         st.success(f"Hello {name} 👋")
-        st.markdown(f"### Predicted Salary: **Rs. {pred:,.0f}**")
-        st.write(f"**Job:** {job} | **Department:** {dept} | **Education:** {edu} | **Age:** {age} | **Experience:** {exp} years")
-        st.progress(min(int(exp*10), 100))
-
+        st.markdown(f"### Predicted Base Salary: **${pred:,.2f}**")
 # ---------- DATA PAGE ----------
 else:
     st.title("📋 Full Data")
